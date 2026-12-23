@@ -7,6 +7,7 @@ import sys
 import pytest
 import dlp_patterns
 from dlp_patterns import Scanner, ScanResult
+from dlp_patterns.__main__ import main
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -284,6 +285,30 @@ def _run_cli(*args):
         [sys.executable, "-m", "dlp_patterns", *args],
         capture_output=True, text=True,
     )
+
+
+def test_cli_scans_slash_heavy_text_after_first_missing_prefix(tmp_path, monkeypatch, capsys):
+    missing = "some-missing-path"
+    segment = "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz/"
+    text = f'{missing}/{segment * 1650} AWS_KEY = "AKIAIOSFODNN7EXAMPLE"'
+    checked = []
+    islink = os.path.islink
+
+    def record_islink(path):
+        if os.fspath(path).startswith(missing):
+            checked.append(path)
+        return islink(path)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(os.path, "islink", record_islink)
+    monkeypatch.setattr(sys, "argv", ["dlp-scan", "--secrets-only", "--json", text])
+
+    main()
+
+    stdout, stderr = capsys.readouterr()
+    assert checked == [missing]
+    assert stderr == ""
+    assert any(f["type"] == "aws_access_key" for f in json.loads(stdout)["CRITICAL"])
 
 
 @pytest.mark.parametrize("as_json", [False, True])

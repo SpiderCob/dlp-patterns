@@ -17,6 +17,7 @@ import errno
 import io
 import json
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -165,8 +166,27 @@ def _verify_cli(findings: list, args: argparse.Namespace) -> None:
 
 
 def _has_symlink(path: str) -> bool:
-    target = Path(path)
-    return any(os.path.islink(part) for part in (*reversed(target.parents), target))
+    if "\x00" in path:
+        return False
+
+    drive, _ = os.path.splitdrive(path)
+    separators = os.sep + (os.altsep or "")
+    component = re.compile(rf"[^{re.escape(separators)}]+")
+    end = len(drive)
+    while end < len(path) and path[end] in separators:
+        end += 1
+
+    while True:
+        if end:
+            prefix = path[:end]
+            if os.path.islink(prefix):
+                return True
+            if not os.path.lexists(prefix):
+                return False
+        match = component.search(path, end)
+        if match is None:
+            return False
+        end = match.end()
 
 
 def _open_path_nofollow(path: str, flags: int) -> int:
