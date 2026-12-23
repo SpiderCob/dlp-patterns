@@ -77,7 +77,7 @@ f.description                # "Credit Card Number"
 f.value                      # masked: "4111...1111"
 f.severity                   # "CRITICAL"
 f.position                   # "char 10-29"
-f.context                    # surrounding text (±100 chars)
+f.context                    # surrounding text (±100 chars), with matches redacted
 f.context_score              # float 0.0–1.0
 f.context_keywords_found     # ["payment", "billing"]
 f.verification                # None until dlp_patterns.verify() is called

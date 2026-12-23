@@ -7,6 +7,7 @@ import sys
 import pytest
 import dlp_patterns
 from dlp_patterns import Scanner, ScanResult
+from dlp_patterns.__main__ import _has_symlink, main
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -284,6 +285,164 @@ def _run_cli(*args):
         [sys.executable, "-m", "dlp_patterns", *args],
         capture_output=True, text=True,
     )
+
+
+def test_cli_scans_slash_heavy_text_after_first_missing_prefix(tmp_path, monkeypatch, capsys):
+    missing = "some-missing-path"
+    segment = "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz/"
+    text = f'{missing}/{segment * 1650} AWS_KEY = "AKIAIOSFODNN7EXAMPLE"'
+    checked = []
+    islink = os.path.islink
+
+    def record_islink(path):
+        if os.fspath(path).startswith(missing):
+            checked.append(path)
+        return islink(path)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(os.path, "islink", record_islink)
+    monkeypatch.setattr(sys, "argv", ["dlp-scan", "--secrets-only", "--json", text])
+
+    main()
+
+    stdout, stderr = capsys.readouterr()
+    assert checked == [missing]
+    assert stderr == ""
+    assert any(f["type"] == "aws_access_key" for f in json.loads(stdout)["CRITICAL"])
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("mode", ["text", "file", "directory"])
+def test_cli_redacts_matched_secrets(tmp_path, mode, as_json):
+    short_secret = "A123456"
+    long_secret = "ghp_" + "9aB3cD4eF5gH6iJ7kL8mN9oP0qR1sT2uV3wX"
+    text = f'password="{short_secret}"\napi_key="{long_secret}"'
+    if mode == "text":
+        target = text
+    else:
+        file = tmp_path / "config.py"
+        file.write_text(text)
+        target = str(file if mode == "file" else tmp_path)
+
+    result = _run_cli(*(["--json"] if as_json else []), target)
+
+    assert result.returncode == (0 if as_json and mode != "directory" else 1)
+    assert result.stderr == ""
+    assert short_secret not in result.stdout
+    assert long_secret not in result.stdout
+    assert "password_in_code" in result.stdout
+    assert "github_token" in result.stdout
+    if as_json:
+        data = json.loads(result.stdout)
+        if mode == "directory":
+            data = data["findings_by_file"]["config.py"]
+        password = next(f for f in data["HIGH"] if f["type"] == "password_in_code")
+        assert password["context"] == 'password="[REDACTED]"\napi_key="[REDACTED]"'
+    else:
+        assert "value=***" in result.stdout
+
+
+@pytest.fixture
+def symlink_targets(tmp_path):
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    target_file = target_dir / "config.py"
+    target_file.write_text("AWS_KEY = AKIAIOSFODNN7EXAMPLE")
+    links = tmp_path / "links"
+    links.mkdir()
+    try:
+        (links / "file").symlink_to(target_file)
+        (links / "dir").symlink_to(target_dir, target_is_directory=True)
+        (links / "dangling").symlink_to(tmp_path / "missing")
+    except (NotImplementedError, PermissionError):
+        pytest.skip("symlinks unavailable")
+    return links
+
+
+@pytest.mark.parametrize(
+    "name", ["file", "dir", "dir/config.py", "dangling", "dir/", "dir/../real"],
+)
+def test_cli_rejects_symlink_target(symlink_targets, name):
+    result = _run_cli("--secrets-only", "--json", f"{symlink_targets}/{name}")
+
+    assert result.returncode == 2
+    assert "symbolic links" in result.stderr
+    assert result.stdout == ""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX path resolution")
+def test_cli_scans_literal_text_whose_normalized_path_is_a_symlink(symlink_targets):
+    name = "file AWS_KEY=AKIAIOSFODNN7EXAMPLE"
+    (symlink_targets / name).symlink_to((symlink_targets / "file").resolve())
+    path = f"{symlink_targets}/missing/../{name}"
+
+    result = _run_cli("--secrets-only", "--json", path)
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert any(f["type"] == "aws_access_key" for f in json.loads(result.stdout)["CRITICAL"])
+
+
+def test_has_symlink_checks_normalized_path_when_original_exists(symlink_targets, monkeypatch):
+    path = f"{symlink_targets}/missing/../file"
+    exists = os.path.exists
+    monkeypatch.setattr(os.path, "exists", lambda candidate: candidate == path or exists(candidate))
+
+    assert _has_symlink(path)
+
+
+def test_cli_redact_rejects_symlink_target(symlink_targets):
+    result = _run_cli("--redact", str(symlink_targets / "file"))
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+
+
+def test_cli_history_rejects_symlink_target(symlink_targets):
+    result = _run_cli("--history", str(symlink_targets / "dir"))
+
+    assert result.returncode == 2
+    assert "symbolic links" in result.stderr
+    assert result.stdout == ""
+
+
+def test_cli_directory_skips_symlinks(symlink_targets):
+    (symlink_targets / "clean.py").write_text('print("hello")')
+    result = _run_cli("--secrets-only", "--json", str(symlink_targets))
+
+    assert result.returncode == 0
+    data = json.loads(result.stdout)
+    assert data["files_scanned"] == 1
+    assert data["findings_by_file"] == {}
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0,
+    reason="requires POSIX directory permissions as an unprivileged user",
+)
+def test_cli_scans_through_search_only_parent(tmp_path):
+    parent = tmp_path / "search-only"
+    directory = parent / "nested"
+    directory.mkdir(parents=True)
+    file = parent / "direct.py"
+    text = 'AWS_KEY = "AKIAIOSFODNN7EXAMPLE"'
+    file.write_text(text)
+    (directory / "config.py").write_text(text)
+
+    mode = parent.stat().st_mode
+    parent.chmod(0o111)
+    try:
+        file_result = _run_cli("--secrets-only", "--json", str(file))
+        dir_result = _run_cli("--secrets-only", "--json", str(directory))
+    finally:
+        parent.chmod(mode)
+
+    assert file_result.returncode == 0, file_result.stderr
+    assert any(f["type"] == "aws_access_key" for f in json.loads(file_result.stdout)["CRITICAL"])
+    assert dir_result.returncode == 1, dir_result.stderr
+    data = json.loads(dir_result.stdout)
+    assert data["files_scanned"] == 1
+    assert any(f["type"] == "aws_access_key" for f in data["findings_by_file"]["config.py"]["CRITICAL"])
 
 
 def test_cli_directory_finds_secret_in_nested_file(tmp_path):
