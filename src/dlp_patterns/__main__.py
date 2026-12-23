@@ -192,7 +192,10 @@ def _has_symlink(path: str) -> bool:
 def _open_path_nofollow(path: str, flags: int) -> int:
     target = Path(path)
     parts = target.parts[1:] if target.anchor else target.parts
-    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory_flags = (
+        getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
+        | os.O_DIRECTORY | os.O_NOFOLLOW
+    )
     fd = os.open(target.anchor or ".", directory_flags)
     try:
         for part in parts[:-1]:

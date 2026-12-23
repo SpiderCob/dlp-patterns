@@ -393,6 +393,35 @@ def test_cli_directory_skips_symlinks(symlink_targets):
     assert data["findings_by_file"] == {}
 
 
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0,
+    reason="requires POSIX directory permissions as an unprivileged user",
+)
+def test_cli_scans_through_search_only_parent(tmp_path):
+    parent = tmp_path / "search-only"
+    directory = parent / "nested"
+    directory.mkdir(parents=True)
+    file = parent / "direct.py"
+    text = 'AWS_KEY = "AKIAIOSFODNN7EXAMPLE"'
+    file.write_text(text)
+    (directory / "config.py").write_text(text)
+
+    mode = parent.stat().st_mode
+    parent.chmod(0o111)
+    try:
+        file_result = _run_cli("--secrets-only", "--json", str(file))
+        dir_result = _run_cli("--secrets-only", "--json", str(directory))
+    finally:
+        parent.chmod(mode)
+
+    assert file_result.returncode == 0, file_result.stderr
+    assert any(f["type"] == "aws_access_key" for f in json.loads(file_result.stdout)["CRITICAL"])
+    assert dir_result.returncode == 1, dir_result.stderr
+    data = json.loads(dir_result.stdout)
+    assert data["files_scanned"] == 1
+    assert any(f["type"] == "aws_access_key" for f in data["findings_by_file"]["config.py"]["CRITICAL"])
+
+
 def test_cli_directory_finds_secret_in_nested_file(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "config.py").write_text('AWS_KEY = "AKIAIOSFODNN7EXAMPLE"')
