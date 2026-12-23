@@ -13,9 +13,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import errno
+import io
 import json
 import os
+import stat
 import sys
+from pathlib import Path
 
 from dlp_patterns import scan, redact, __version__
 from dlp_patterns._verify import verify_findings
@@ -33,6 +37,10 @@ _SKIP_DIRNAMES = {
     ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
     ".mypy_cache", ".pytest_cache", ".tox",
 }
+_FD_WALK = (
+    hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
+    and os.open in os.supports_dir_fd and hasattr(os, "fwalk")
+)
 
 
 def main() -> None:
@@ -65,6 +73,9 @@ def main() -> None:
     parser.add_argument("--version", action="version", version=f"dlp-patterns {__version__}")
     args = parser.parse_args()
 
+    if args.input and _has_symlink(args.input):
+        parser.exit(2, "error: symbolic links are not supported as scan targets\n")
+
     if args.history:
         _scan_history(args.input or ".", args)
         return
@@ -73,13 +84,20 @@ def main() -> None:
         if args.do_redact:
             print("--redact is not supported in directory mode; run it against individual files.", file=sys.stderr)
             sys.exit(2)
-        _scan_directory(args.input, args)
+        try:
+            _scan_directory(args.input, args)
+        except OSError:
+            parser.exit(2, "error: cannot open scan directory\n")
         return
 
     # Read input
     if args.input and os.path.isfile(args.input):
-        with open(args.input, encoding="utf-8", errors="replace") as fh:
-            text = fh.read()
+        try:
+            with _open_scan_file(args.input) as fh:
+                with io.TextIOWrapper(fh, encoding="utf-8", errors="replace") as text_file:
+                    text = text_file.read()
+        except OSError:
+            parser.exit(2, "error: cannot read scan file\n")
     elif args.input:
         text = args.input
     else:
@@ -146,25 +164,80 @@ def _verify_cli(findings: list, args: argparse.Namespace) -> None:
     verify_findings(findings, timeout=args.verify_timeout)
 
 
+def _has_symlink(path: str) -> bool:
+    target = Path(path)
+    return any(os.path.islink(part) for part in (*reversed(target.parents), target))
+
+
+def _open_path_nofollow(path: str, flags: int) -> int:
+    target = Path(path)
+    parts = target.parts[1:] if target.anchor else target.parts
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(target.anchor or ".", directory_flags)
+    try:
+        for part in parts[:-1]:
+            next_fd = os.open(part, directory_flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        return os.open(parts[-1] if parts else ".", flags | os.O_NOFOLLOW, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def _open_scan_file(path: str, dir_fd: int | None = None):
+    def opener(filename, flags):
+        flags |= getattr(os, "O_NONBLOCK", 0)
+        if dir_fd is not None:
+            fd = os.open(filename, flags | os.O_NOFOLLOW, dir_fd=dir_fd)
+        elif _FD_WALK:
+            fd = _open_path_nofollow(filename, flags)
+        else:
+            if _has_symlink(filename):
+                raise OSError(errno.ELOOP, "symbolic link")
+            fd = os.open(filename, flags | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(errno.EINVAL, "not a regular file")
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    return open(path, "rb", opener=opener)
+
+
+def _iter_scan_directories(root: str):
+    if _FD_WALK:
+        fd = _open_path_nofollow(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for path, dirs, files, dir_fd in os.fwalk(".", dir_fd=fd, follow_symlinks=False):
+                yield path, dirs, files, dir_fd
+        finally:
+            os.close(fd)
+    elif not _has_symlink(root):
+        for path, dirs, files in os.walk(root, followlinks=False):
+            dirs[:] = [name for name in dirs if not os.path.islink(os.path.join(path, name))]
+            yield os.path.relpath(path, root), dirs, files, None
+
+
 def _iter_scannable_files(root: str):
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRNAMES]
-        for name in filenames:
+    for path, dirs, files, dir_fd in _iter_scan_directories(root):
+        dirs[:] = [name for name in dirs if name not in _SKIP_DIRNAMES]
+        for name in files:
             if name in _SKIP_FILENAMES:
                 continue
-            path = os.path.join(dirpath, name)
-            if _looks_binary(path):
+            rel = os.path.normpath(os.path.join(path, name))
+            try:
+                with _open_scan_file(name if dir_fd is not None else os.path.join(root, rel), dir_fd) as fh:
+                    chunk = fh.read(8192)
+                    if b"\x00" in chunk:
+                        continue
+                    fh.seek(0)
+                    with io.TextIOWrapper(fh, encoding="utf-8", errors="replace") as text_file:
+                        content = text_file.read()
+            except OSError:
                 continue
-            yield path
-
-
-def _looks_binary(path: str, sniff_bytes: int = 8192) -> bool:
-    try:
-        with open(path, "rb") as fh:
-            chunk = fh.read(sniff_bytes)
-    except OSError:
-        return True
-    return b"\x00" in chunk
+            yield rel, content
 
 
 def _scan_directory(root: str, args: argparse.Namespace) -> None:
@@ -175,19 +248,12 @@ def _scan_directory(root: str, args: argparse.Namespace) -> None:
     highest_severity = None
     has_blocking = False
 
-    for path in _iter_scannable_files(root):
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                text = fh.read()
-        except OSError:
-            continue
-
+    for rel, text in _iter_scannable_files(root):
         files_scanned += 1
         result = scan(text, secrets_only=args.secrets_only)
         total_elapsed += result.elapsed_ms
 
         if result.has_findings:
-            rel = os.path.relpath(path, root)
             results_by_file[rel] = result
             sev = result.highest_severity
             if sev and (highest_severity is None or highest_rank[sev] < highest_rank[highest_severity]):

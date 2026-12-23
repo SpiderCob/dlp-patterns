@@ -10,6 +10,7 @@ import json
 import math
 import re
 import time
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
@@ -594,7 +595,7 @@ class Scanner:
             parts = value.split('@')
             if len(parts) == 2:
                 return f"{parts[0][:2]}***@{parts[1]}"
-        return value[:10] + "..." if len(value) > 10 else value
+        return value[:10] + "..." if len(value) > 10 else "***"
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -619,6 +620,7 @@ class Scanner:
         buckets: Dict[str, List[Finding]] = {
             "CRITICAL": [], "HIGH": [], "MEDIUM": [], "LOW": [], "INFO": [],
         }
+        matches = []
 
         for name, info in self._patterns.items():
             if secrets_only and name not in self._secret_types:
@@ -661,17 +663,18 @@ class Scanner:
                             continue
 
                 # Context
-                ctx_raw = text[max(0, m.start(grp) - 100): min(len(text), m.end(grp) + 100)]
-                ww = self._word_window(text, m.start(grp), m.end(grp))
+                start, end = m.span(grp)
+                ctx_raw = text[max(0, start - 100):end + 100]
+                ww = self._word_window(text, start, end)
                 ctx_score, ctx_reasons = self._score_context(name, ww)
 
                 finding = Finding(
                     type=name,
                     description=info["description"],
                     value=self._mask(raw, name),
-                    position=f"char {m.start(grp)}-{m.end(grp)}",
+                    position=f"char {start}-{end}",
                     severity=info["severity"],
-                    context=ctx_raw,
+                    context="",
                     context_score=ctx_score,
                     context_score_reasons=ctx_reasons,
                     raw=raw,
@@ -688,6 +691,28 @@ class Scanner:
 
                 sev = info["severity"]
                 buckets.setdefault(sev, []).append(finding)
+                matches.append((start, end, finding))
+
+        # Mask neighboring matches too, including overlaps and matches clipped
+        # by the edge of a context window.
+        spans = []
+        for start, end, _ in sorted(matches, key=lambda match: match[0]):
+            if spans and start <= spans[-1][1]:
+                spans[-1] = (spans[-1][0], max(end, spans[-1][1]))
+            else:
+                spans.append((start, end))
+        span_ends = [end for _, end in spans]
+        for start, end, finding in matches:
+            left, right = max(0, start - 100), min(len(text), end + 100)
+            parts = []
+            for i in range(bisect_right(span_ends, left), len(spans)):
+                match_start, match_end = spans[i]
+                if match_start >= right:
+                    break
+                parts.extend((text[left:max(left, match_start)], "[REDACTED]"))
+                left = match_end
+            parts.append(text[left:right])
+            finding.context = "".join(parts)
 
         # Sensitive keyword scan — bare English words ("password", "token",
         # "confidential", ...) with no co-occurrence or entropy requirement.

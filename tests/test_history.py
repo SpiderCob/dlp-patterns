@@ -9,6 +9,7 @@ if `git` isn't available in the test environment.
 import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -82,6 +83,21 @@ def test_clean_history_has_no_findings(repo):
     result = scan_git_history(str(repo))
     assert not result.has_findings
     assert result.commits_scanned == 1
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_cli_history_redacts_matched_secret(repo, as_json):
+    _commit(repo, "config.py", f"API_KEY = '{_TOKEN}'\n", "add config")
+    args = ["--json"] if as_json else []
+
+    result = subprocess.run(
+        [sys.executable, "-m", "dlp_patterns", "--history", *args, str(repo)],
+        capture_output=True, text=True,
+    )
+
+    assert result.returncode == 1
+    assert "github_token" in result.stdout
+    assert _TOKEN not in result.stdout
 
 
 # ── Metadata attached to each finding ───────────────────────────────────────

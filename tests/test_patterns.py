@@ -286,6 +286,88 @@ def _run_cli(*args):
     )
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("mode", ["text", "file", "directory"])
+def test_cli_redacts_matched_secrets(tmp_path, mode, as_json):
+    short_secret = "A123456"
+    long_secret = "ghp_" + "9aB3cD4eF5gH6iJ7kL8mN9oP0qR1sT2uV3wX"
+    text = f'password="{short_secret}"\napi_key="{long_secret}"'
+    if mode == "text":
+        target = text
+    else:
+        file = tmp_path / "config.py"
+        file.write_text(text)
+        target = str(file if mode == "file" else tmp_path)
+
+    result = _run_cli(*(["--json"] if as_json else []), target)
+
+    assert result.returncode == (0 if as_json and mode != "directory" else 1)
+    assert result.stderr == ""
+    assert short_secret not in result.stdout
+    assert long_secret not in result.stdout
+    assert "password_in_code" in result.stdout
+    assert "github_token" in result.stdout
+    if as_json:
+        data = json.loads(result.stdout)
+        if mode == "directory":
+            data = data["findings_by_file"]["config.py"]
+        password = next(f for f in data["HIGH"] if f["type"] == "password_in_code")
+        assert password["context"] == 'password="[REDACTED]"\napi_key="[REDACTED]"'
+    else:
+        assert "value=***" in result.stdout
+
+
+@pytest.fixture
+def symlink_targets(tmp_path):
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    target_file = target_dir / "config.py"
+    target_file.write_text("AWS_KEY = AKIAIOSFODNN7EXAMPLE")
+    links = tmp_path / "links"
+    links.mkdir()
+    try:
+        (links / "file").symlink_to(target_file)
+        (links / "dir").symlink_to(target_dir, target_is_directory=True)
+        (links / "dangling").symlink_to(tmp_path / "missing")
+    except (NotImplementedError, PermissionError):
+        pytest.skip("symlinks unavailable")
+    return links
+
+
+@pytest.mark.parametrize("name", ["file", "dir", "dir/config.py", "dangling", "dir/"])
+def test_cli_rejects_symlink_target(symlink_targets, name):
+    result = _run_cli("--secrets-only", "--json", f"{symlink_targets}/{name}")
+
+    assert result.returncode == 2
+    assert "symbolic links" in result.stderr
+    assert result.stdout == ""
+
+
+def test_cli_redact_rejects_symlink_target(symlink_targets):
+    result = _run_cli("--redact", str(symlink_targets / "file"))
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+
+
+def test_cli_history_rejects_symlink_target(symlink_targets):
+    result = _run_cli("--history", str(symlink_targets / "dir"))
+
+    assert result.returncode == 2
+    assert "symbolic links" in result.stderr
+    assert result.stdout == ""
+
+
+def test_cli_directory_skips_symlinks(symlink_targets):
+    (symlink_targets / "clean.py").write_text('print("hello")')
+    result = _run_cli("--secrets-only", "--json", str(symlink_targets))
+
+    assert result.returncode == 0
+    data = json.loads(result.stdout)
+    assert data["files_scanned"] == 1
+    assert data["findings_by_file"] == {}
+
+
 def test_cli_directory_finds_secret_in_nested_file(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "config.py").write_text('AWS_KEY = "AKIAIOSFODNN7EXAMPLE"')
