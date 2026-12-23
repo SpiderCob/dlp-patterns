@@ -165,7 +165,7 @@ def _verify_cli(findings: list, args: argparse.Namespace) -> None:
     verify_findings(findings, timeout=args.verify_timeout)
 
 
-def _has_symlink_prefix(path: str) -> bool:
+def _has_symlink_raw(path: str) -> bool:
     drive, _ = os.path.splitdrive(path)
     separators = os.sep + (os.altsep or "")
     component = re.compile(rf"[^{re.escape(separators)}]+")
@@ -189,10 +189,12 @@ def _has_symlink_prefix(path: str) -> bool:
 def _has_symlink(path: str) -> bool:
     if "\x00" in path:
         return False
-    if _has_symlink_prefix(path):
+    if _has_symlink_raw(path):
         return True
+    if not (os.path.exists(path) or os.path.lexists(path)):
+        return False
     normalized = os.path.normpath(path)
-    return normalized != path and _has_symlink_prefix(normalized)
+    return normalized != path and _has_symlink_raw(normalized)
 
 
 def _open_path_nofollow(path: str, flags: int) -> int:

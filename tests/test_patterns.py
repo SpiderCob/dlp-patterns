@@ -7,7 +7,7 @@ import sys
 import pytest
 import dlp_patterns
 from dlp_patterns import Scanner, ScanResult
-from dlp_patterns.__main__ import main
+from dlp_patterns.__main__ import _has_symlink, main
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -360,7 +360,7 @@ def symlink_targets(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name", ["file", "dir", "dir/config.py", "dangling", "dir/", "missing/../file", "dir/../real"],
+    "name", ["file", "dir", "dir/config.py", "dangling", "dir/", "dir/../real"],
 )
 def test_cli_rejects_symlink_target(symlink_targets, name):
     result = _run_cli("--secrets-only", "--json", f"{symlink_targets}/{name}")
@@ -368,6 +368,27 @@ def test_cli_rejects_symlink_target(symlink_targets, name):
     assert result.returncode == 2
     assert "symbolic links" in result.stderr
     assert result.stdout == ""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX path resolution")
+def test_cli_scans_literal_text_whose_normalized_path_is_a_symlink(symlink_targets):
+    name = "file AWS_KEY=AKIAIOSFODNN7EXAMPLE"
+    (symlink_targets / name).symlink_to((symlink_targets / "file").resolve())
+    path = f"{symlink_targets}/missing/../{name}"
+
+    result = _run_cli("--secrets-only", "--json", path)
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert any(f["type"] == "aws_access_key" for f in json.loads(result.stdout)["CRITICAL"])
+
+
+def test_has_symlink_checks_normalized_path_when_original_exists(symlink_targets, monkeypatch):
+    path = f"{symlink_targets}/missing/../file"
+    exists = os.path.exists
+    monkeypatch.setattr(os.path, "exists", lambda candidate: candidate == path or exists(candidate))
+
+    assert _has_symlink(path)
 
 
 def test_cli_redact_rejects_symlink_target(symlink_targets):
