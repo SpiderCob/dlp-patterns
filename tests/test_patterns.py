@@ -359,7 +359,9 @@ def symlink_targets(tmp_path):
     return links
 
 
-@pytest.mark.parametrize("name", ["file", "dir", "dir/config.py", "dangling", "dir/"])
+@pytest.mark.parametrize(
+    "name", ["file", "dir", "dir/config.py", "dangling", "dir/", "missing/../file", "dir/../real"],
+)
 def test_cli_rejects_symlink_target(symlink_targets, name):
     result = _run_cli("--secrets-only", "--json", f"{symlink_targets}/{name}")
 
