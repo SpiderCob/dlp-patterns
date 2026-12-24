@@ -24,7 +24,7 @@ _BASE64_RE       = re.compile(r'^[A-Za-z0-9+/]{20,}={0,2}$')
 _BLOCK_COMMENT_RE = re.compile(r'/\*.*?\*/', re.DOTALL)
 _SHA1_RE = re.compile(r'[0-9a-fA-F]{40}')
 _AWS_SECRET_LABEL_RE = re.compile(
-    r'\b(?:aws[\s_-]+)?secret(?:[\s_-]+(?:access[\s_-]+)?key|\d*)["\']?[ \t]*[:=][ \t]*["\']?\Z',
+    r'\b(?:aws[\s_-]*)?secret(?:[\s_-]*(?:access[\s_-]*)?key|\d*)["\']?[ \t]*[:=][ \t]*["\']?\Z',
     re.IGNORECASE,
 )
 

@@ -721,9 +721,14 @@ def test_aws_secret_key_still_flags_alphanumeric_value(scanner):
     assert "aws_secret_key" in _secret_types(
         scanner, "aws_secret_access_key = G7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE9fG1hJ")
 
-def test_aws_secret_key_still_flags_explicitly_labelled_hex_value(scanner):
-    assert "aws_secret_key" in _secret_types(
-        scanner, 'aws_secret_access_key = "1a2b3c4d5e6f7890abcdef1234567890abcdef12"')
+@pytest.mark.parametrize("assignment", [
+    'aws_secret_access_key = "{}"',
+    '{{"Credentials": {{"SecretAccessKey": "{}"}}}}',
+    '{{"awsSecretAccessKey": "{}"}}',
+])
+def test_aws_secret_key_still_flags_explicitly_labelled_hex_value(scanner, assignment):
+    value = "1a2b3c4d5e6f7890abcdef1234567890abcdef12"
+    assert "aws_secret_key" in _secret_types(scanner, assignment.format(value))
 
 def test_cloudflare_rejects_hex_git_sha(scanner):
     # 40-char all-hex is a git SHA / SHA-1 digest, not a CF token, even when
