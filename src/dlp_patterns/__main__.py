@@ -44,6 +44,16 @@ _FD_WALK = (
 )
 
 
+def _parse_min_confidence(value: str) -> float:
+    try:
+        threshold = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a number between 0.0 and 1.0") from None
+    if not 0.0 <= threshold <= 1.0:
+        raise argparse.ArgumentTypeError("must be a number between 0.0 and 1.0")
+    return threshold
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="dlp-scan",
@@ -53,9 +63,11 @@ def main() -> None:
     parser.add_argument("--secrets-only", action="store_true", help="Only scan for API keys / secrets")
     parser.add_argument("--redact", action="store_true", dest="do_redact", help="Print redacted text instead of findings")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Output findings as JSON")
-    parser.add_argument("--history", action="store_true",
-                         help="Scan full git history (all commits, all branches) instead of the working tree — "
-                              "finds secrets that were committed and later removed. 'input' is a path to/inside a git repo (default: .)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("-f", "--file", action="store_true", help="Require input to be an existing regular file")
+    mode.add_argument("--history", action="store_true",
+                      help="Scan full git history (all commits, all branches) instead of the working tree — "
+                           "finds secrets that were committed and later removed. 'input' is a path to/inside a git repo (default: .)")
     parser.add_argument("--max-commits", type=int, default=None, help="With --history, only scan the N most recent commits")
     parser.add_argument("--include-merges", action="store_true", help="With --history, include merge commits (excluded by default)")
     parser.add_argument("--full-scan", action="store_true",
@@ -65,7 +77,7 @@ def main() -> None:
                               "network requests; see README for exactly what this does and doesn't send). AWS access/secret "
                               "keys and Twilio SID/auth-tokens found near each other are paired and verified together.")
     parser.add_argument("--verify-timeout", type=float, default=4.0, help="Per-secret network timeout in seconds for --verify (default: 4.0)")
-    parser.add_argument("--min-confidence", type=float, default=0.0, dest="min_confidence",
+    parser.add_argument("--min-confidence", type=_parse_min_confidence, default=0.0, dest="min_confidence",
                          help="Only fail the exit code for CRITICAL findings whose context_score is >= this value "
                               "(0.0-1.0, default: 0.0 — any CRITICAL fails, same as before this flag existed). "
                               "Findings are still reported regardless; this only changes what the exit code reacts "
@@ -81,7 +93,7 @@ def main() -> None:
         _scan_history(args.input or ".", args)
         return
 
-    if args.input and os.path.isdir(args.input):
+    if not args.file and args.input and os.path.isdir(args.input):
         if args.do_redact:
             print("--redact is not supported in directory mode; run it against individual files.", file=sys.stderr)
             sys.exit(2)
@@ -99,6 +111,8 @@ def main() -> None:
                     text = text_file.read()
         except OSError:
             parser.exit(2, "error: cannot read scan file\n")
+    elif args.file:
+        parser.error("--file requires an existing regular file")
     elif args.input:
         text = args.input
     else:
@@ -118,16 +132,13 @@ def main() -> None:
 
     if args.as_json:
         print(json.dumps(result.to_dict(), indent=2))
-        return
-
-    if not result.has_findings:
+    elif not result.has_findings:
         print("No findings.")
-        sys.exit(0)
+    else:
+        _print_findings(result)
+        total = len(result.all)
+        print(f"\n{total} finding(s) in {result.elapsed_ms:.1f}ms")
 
-    _print_findings(result)
-
-    total = len(result.all)
-    print(f"\n{total} finding(s) in {result.elapsed_ms:.1f}ms")
     sys.exit(1 if _has_blocking_critical(result.critical, args.min_confidence) else 0)
 
 

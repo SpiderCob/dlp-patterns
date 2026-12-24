@@ -101,8 +101,8 @@ result.to_dict()
 # Scan a string
 dlp-scan "My SSN is 432-78-9012"
 
-# Scan a file
-dlp-scan path/to/document.txt
+# Scan a file (exit 2 if missing or not a regular file)
+dlp-scan --file path/to/document.txt
 
 # Scan a directory recursively
 dlp-scan path/to/project/
@@ -130,16 +130,17 @@ dlp-scan --secrets-only --min-confidence 0.5 .
 
 #### Exit code and `--min-confidence`
 
-By default, exit code `1` means "at least one CRITICAL finding" — full
-stop, regardless of how confident the match is. The engine already
+In both text and JSON output, exit code `1` means "at least one CRITICAL
+finding" by default, regardless of how confident the match is. The engine already
 computes a `context_score` per finding (0.0-1.0: proximity to words like
 `production`/`deploy` raises it, proximity to `example`/`test`/`mock`/a
 code fence lowers it — see [Features](#features)), but by default the
 exit code ignores it entirely, same as it always has.
 
-`--min-confidence <float>` changes what the exit code reacts to: a
-CRITICAL finding only fails the build if its `context_score` is `>=` the
-given value. This matters most for scanning a codebase whose job
+`--min-confidence <float>` accepts finite values from 0.0 to 1.0, inclusive,
+and changes what the exit code reacts to: a CRITICAL finding only fails
+the build if its `context_score` is `>=` the given value. This matters
+most for scanning a codebase whose job
 description *includes* containing realistic-looking fake secrets — a
 secret-scanner's own test suite, security training data, a docs site with
 credential examples — where `--secrets-only` alone will always find
@@ -340,6 +341,7 @@ Or run the CLI directly:
 ```yaml
 - name: DLP secret scan
   run: |
+    set -o pipefail
     pip install dlp-patterns
     dlp-scan --secrets-only --json src/ | tee dlp-report.json
 ```

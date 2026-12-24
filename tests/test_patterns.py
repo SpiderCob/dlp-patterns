@@ -376,7 +376,9 @@ def test_cli_scans_slash_heavy_text_after_first_missing_prefix(tmp_path, monkeyp
     monkeypatch.setattr(os.path, "islink", record_islink)
     monkeypatch.setattr(sys, "argv", ["dlp-scan", "--secrets-only", "--json", text])
 
-    main()
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
 
     stdout, stderr = capsys.readouterr()
     assert checked == [missing]
@@ -399,7 +401,7 @@ def test_cli_redacts_matched_secrets(tmp_path, mode, as_json):
 
     result = _run_cli(*(["--json"] if as_json else []), target)
 
-    assert result.returncode == (0 if as_json and mode != "directory" else 1)
+    assert result.returncode == 1
     assert result.stderr == ""
     assert short_secret not in result.stdout
     assert long_secret not in result.stdout
@@ -451,7 +453,7 @@ def test_cli_scans_literal_text_whose_normalized_path_is_a_symlink(symlink_targe
 
     result = _run_cli("--secrets-only", "--json", path)
 
-    assert result.returncode == 0
+    assert result.returncode == 1
     assert result.stderr == ""
     assert any(f["type"] == "aws_access_key" for f in json.loads(result.stdout)["CRITICAL"])
 
@@ -510,7 +512,7 @@ def test_cli_scans_through_search_only_parent(tmp_path):
     finally:
         parent.chmod(mode)
 
-    assert file_result.returncode == 0, file_result.stderr
+    assert file_result.returncode == 1, file_result.stderr
     assert any(f["type"] == "aws_access_key" for f in json.loads(file_result.stdout)["CRITICAL"])
     assert dir_result.returncode == 1, dir_result.stderr
     data = json.loads(dir_result.stdout)
@@ -590,6 +592,45 @@ def test_cli_single_file_still_works(tmp_path):
     assert "aws_access_key" in result.stdout
 
 
+@pytest.mark.parametrize("target_mode", ["file", "explicit file", "directory"])
+@pytest.mark.parametrize(
+    ("has_findings", "threshold", "expected_status"),
+    [(False, "0", 0), (True, "0", 1), (True, "1", 0)],
+)
+def test_cli_text_and_json_exit_parity(tmp_path, target_mode, has_findings, threshold, expected_status):
+    file = tmp_path / "fixture.py"
+    file.write_text(
+        '# example placeholder\nAWS_KEY = "AKIAIOSFODNN7EXAMPLE"  # fake test\n'
+        if has_findings else 'print("nothing sensitive")\n'
+    )
+    target = tmp_path if target_mode == "directory" else file
+    file_mode = ["--file"] if target_mode == "explicit file" else []
+    args = ["--secrets-only", "--min-confidence", threshold, *file_mode, str(target)]
+
+    text_result = _run_cli(*args)
+    json_result = _run_cli("--json", *args)
+
+    assert text_result.returncode == json_result.returncode == expected_status
+    assert ("aws_access_key" in text_result.stdout) == has_findings
+    data = json.loads(json_result.stdout)
+    if target_mode == "directory":
+        data = data["findings_by_file"].get(file.name, {})
+    assert bool(data.get("CRITICAL")) == has_findings
+
+
+@pytest.mark.parametrize("target", ["missing", "directory", "omitted"])
+def test_cli_file_mode_rejects_non_file_targets(tmp_path, target):
+    args = {
+        "missing": [str(tmp_path / "missing.txt")],
+        "directory": [str(tmp_path)],
+        "omitted": [],
+    }[target]
+    result = _run_cli("--json", "--file", *args)
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "--file requires an existing regular file" in result.stderr
+
+
 # ── bearer_token minimum length ─────────────────────────────────────────────
 
 def test_bearer_token_short_english_phrase_not_flagged(scanner):
@@ -667,6 +708,14 @@ def test_sensitive_keyword_skipped_in_secrets_only_mode():
 
 
 # ── CLI: --min-confidence gates the exit code on context_score ─────────────
+
+@pytest.mark.parametrize("threshold", ["nan", "inf", "-inf", "-0.1", "1.5", "invalid"])
+def test_min_confidence_rejects_invalid_thresholds(threshold):
+    result = _run_cli("--json", f"--min-confidence={threshold}", "harmless text")
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "--min-confidence: must be a number between 0.0 and 1.0" in result.stderr
+
 
 def test_min_confidence_default_matches_old_any_critical_behavior(tmp_path):
     f = tmp_path / "config.py"
