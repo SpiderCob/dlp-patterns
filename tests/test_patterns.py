@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 import dlp_patterns
@@ -150,7 +151,12 @@ def test_cli_secrets_only_private_key(tmp_path, label, expected_type):
         if options:
             assert payload not in result.stdout
 
-@pytest.mark.parametrize("text", ["", "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n"])
+@pytest.mark.parametrize("text", [
+    "",
+    "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n",
+    "-----BEGIN PRIVATE KEY-----",
+    "-----BEGIN RSA PRIVATE KEY-----\n-----END RSA PRIVATE KEY-----\n",
+])
 def test_cli_secrets_only_ignores_non_private_key_pem(tmp_path, text):
     key_file = tmp_path / "key.pem"
     key_file.write_text(text)
@@ -158,6 +164,13 @@ def test_cli_secrets_only_ignores_non_private_key_pem(tmp_path, text):
     result = _run_cli("--secrets-only", str(key_file))
     assert result.returncode == 0
     assert result.stdout.strip() == "No findings."
+    assert result.stderr == ""
+
+def test_cli_secrets_only_ignores_private_key_regex_source():
+    engine = Path(__file__).resolve().parents[1] / "src/dlp_patterns/_engine.py"
+    result = _run_cli("--secrets-only", str(engine))
+    assert result.returncode == 0
+    assert "private_key" not in result.stdout
     assert result.stderr == ""
 
 

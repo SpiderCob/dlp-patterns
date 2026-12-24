@@ -27,6 +27,10 @@ _AWS_SECRET_LABEL_RE = re.compile(
     r'\b(?:aws[\s_-]*)?secret(?:[\s_-]*(?:access[\s_-]*)?key|\d*)["\']?[ \t]*[:=][ \t]*["\']?\Z',
     re.IGNORECASE,
 )
+_PRIVATE_KEY_BODY = (
+    r'(?=[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*'
+    r'(?:[A-Za-z0-9+/]{8,}|(?:Proc-Type|DEK-Info|Version|Comment):[ \t]*\S))'
+)
 
 
 @dataclass
@@ -306,23 +310,23 @@ class Scanner:
 
         # Cryptographic materials
         p["private_key"] = dict(
-            pattern=r'-----BEGIN (?:RSA )?PRIVATE KEY-----',
+            pattern=r'-----BEGIN (?:RSA )?PRIVATE KEY-----' + _PRIVATE_KEY_BODY,
             severity="CRITICAL", description="Private Key (PEM)",
         )
         p["ssh_private_key"] = dict(
-            pattern=r'-----BEGIN OPENSSH PRIVATE KEY-----',
+            pattern=r'-----BEGIN OPENSSH PRIVATE KEY-----' + _PRIVATE_KEY_BODY,
             severity="CRITICAL", description="SSH Private Key",
         )
         p["pgp_private_key"] = dict(
-            pattern=r'-----BEGIN PGP PRIVATE KEY BLOCK-----',
+            pattern=r'-----BEGIN PGP PRIVATE KEY BLOCK-----' + _PRIVATE_KEY_BODY,
             severity="CRITICAL", description="PGP Private Key",
         )
         p["ed25519_private_key"] = dict(
-            pattern=r'-----BEGIN ED25519 PRIVATE KEY-----',
+            pattern=r'-----BEGIN ED25519 PRIVATE KEY-----' + _PRIVATE_KEY_BODY,
             severity="CRITICAL", description="Ed25519 Private Key",
         )
         p["ecdsa_private_key"] = dict(
-            pattern=r'-----BEGIN EC PRIVATE KEY-----',
+            pattern=r'-----BEGIN EC PRIVATE KEY-----' + _PRIVATE_KEY_BODY,
             severity="CRITICAL", description="ECDSA Private Key",
         )
         p["certificate"] = dict(
