@@ -156,6 +156,7 @@ def test_cli_secrets_only_private_key(tmp_path, label, expected_type):
     "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n",
     "-----BEGIN PRIVATE KEY-----",
     "-----BEGIN RSA PRIVATE KEY-----\n-----END RSA PRIVATE KEY-----\n",
+    r'{"private_key": "-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n"}',
 ])
 def test_cli_secrets_only_ignores_non_private_key_pem(tmp_path, text):
     key_file = tmp_path / "key.pem"
@@ -172,6 +173,23 @@ def test_cli_secrets_only_ignores_private_key_regex_source():
     assert result.returncode == 0
     assert "private_key" not in result.stdout
     assert result.stderr == ""
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_cli_secrets_only_detects_json_private_key(tmp_path, newline):
+    payload = "c3ludGhldGljIHRlc3QgZml4dHVyZQ=="
+    key = newline.join(("-----BEGIN PRIVATE KEY-----", payload, "-----END PRIVATE KEY-----", ""))
+    credentials = tmp_path / "credentials.json"
+    credentials.write_text(json.dumps({"type": "service_account", "private_key": key}))
+
+    result = _run_cli("--secrets-only", str(credentials))
+    assert result.returncode == 1
+    assert result.stderr == ""
+
+    result = _run_cli("--secrets-only", "--json", str(credentials))
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert [f["type"] for f in json.loads(result.stdout)["CRITICAL"]] == ["private_key"]
+    assert payload not in result.stdout
 
 
 # ── DB connection strings ─────────────────────────────────────────────────────

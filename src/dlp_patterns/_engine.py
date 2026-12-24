@@ -27,8 +27,9 @@ _AWS_SECRET_LABEL_RE = re.compile(
     r'\b(?:aws[\s_-]*)?secret(?:[\s_-]*(?:access[\s_-]*)?key|\d*)["\']?[ \t]*[:=][ \t]*["\']?\Z',
     re.IGNORECASE,
 )
+_PRIVATE_KEY_NEWLINE = r'(?:\r?\n|(?:\\r)?\\n)'
 _PRIVATE_KEY_BODY = (
-    r'(?=[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*'
+    rf'(?=(?:[ \t]*{_PRIVATE_KEY_NEWLINE})+[ \t]*'
     r'(?:[A-Za-z0-9+/]{8,}|(?:Proc-Type|DEK-Info|Version|Comment):[ \t]*\S))'
 )
 
