@@ -306,7 +306,7 @@ class Scanner:
 
         # Cryptographic materials
         p["private_key"] = dict(
-            pattern=r'-----BEGIN (?:RSA |EC )?PRIVATE KEY-----',
+            pattern=r'-----BEGIN (?:RSA )?PRIVATE KEY-----',
             severity="CRITICAL", description="Private Key (PEM)",
         )
         p["ssh_private_key"] = dict(

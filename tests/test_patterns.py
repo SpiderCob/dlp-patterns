@@ -141,6 +141,8 @@ def test_cli_secrets_only_private_key(tmp_path, label, expected_type):
         assert result.returncode == 0
         assert result.stderr == ""
         findings = json.loads(result.stdout)["CRITICAL"]
+        key_findings = [f for f in findings if f["type"] != "sensitive_keyword"]
+        assert len(key_findings) == 1
         types = {f["type"] for f in findings}
         assert expected_type in types
         assert ("ed25519_private_key" in types) == (label == "ED25519 PRIVATE KEY")
