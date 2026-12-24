@@ -22,6 +22,16 @@ _COMMENT_PENALTY   = 4.2   # raise threshold when match is inside a comment
 
 _BASE64_RE       = re.compile(r'^[A-Za-z0-9+/]{20,}={0,2}$')
 _BLOCK_COMMENT_RE = re.compile(r'/\*.*?\*/', re.DOTALL)
+_SHA1_RE = re.compile(r'[0-9a-fA-F]{40}')
+_AWS_SECRET_LABEL_RE = re.compile(
+    r'\b(?:aws[\s_-]*)?secret(?:[\s_-]*(?:access[\s_-]*)?key|\d*)["\']?[ \t]*[:=][ \t]*["\']?\Z',
+    re.IGNORECASE,
+)
+_PRIVATE_KEY_NEWLINE = r'(?:\r?\n|(?:\\r)?\\n)'
+_PRIVATE_KEY_BODY = (
+    rf'(?=(?:[ \t]*{_PRIVATE_KEY_NEWLINE})+[ \t]*'
+    r'(?:[A-Za-z0-9+/]{8,}|(?:Proc-Type|DEK-Info|Version|Comment):[ \t]*\S))'
+)
 
 
 @dataclass
@@ -123,8 +133,7 @@ class Scanner:
                 "token", "secret", "private",
             ],
         }
-        # Patterns that require entropy gating
-        self._secret_types = {
+        self._entropy_types = {
             "aws_access_key", "aws_secret_key", "github_token", "generic_api_key",
             "bearer_token", "jwt_token", "db_connection_string", "password_in_code",
             "slack_api_token", "google_api_key", "aws_session_token",
@@ -132,6 +141,11 @@ class Scanner:
             "sendgrid_api_key", "twilio_auth_token", "twilio_account_sid",
             "huggingface_token", "npm_access_token", "cloudflare_api_token",
         }
+        self._private_key_types = {
+            "private_key", "ssh_private_key", "pgp_private_key",
+            "ed25519_private_key", "ecdsa_private_key",
+        }
+        self._secret_types = self._entropy_types | self._private_key_types
 
     # ── Pattern registry ──────────────────────────────────────────────────────
 
@@ -297,23 +311,23 @@ class Scanner:
 
         # Cryptographic materials
         p["private_key"] = dict(
-            pattern=r'-----BEGIN (?:RSA |EC )?PRIVATE KEY-----',
+            pattern=r'-----BEGIN (?:RSA )?PRIVATE KEY-----' + _PRIVATE_KEY_BODY,
             severity="CRITICAL", description="Private Key (PEM)",
         )
         p["ssh_private_key"] = dict(
-            pattern=r'-----BEGIN OPENSSH PRIVATE KEY-----',
+            pattern=r'-----BEGIN OPENSSH PRIVATE KEY-----' + _PRIVATE_KEY_BODY,
             severity="CRITICAL", description="SSH Private Key",
         )
         p["pgp_private_key"] = dict(
-            pattern=r'-----BEGIN PGP PRIVATE KEY BLOCK-----',
+            pattern=r'-----BEGIN PGP PRIVATE KEY BLOCK-----' + _PRIVATE_KEY_BODY,
             severity="CRITICAL", description="PGP Private Key",
         )
         p["ed25519_private_key"] = dict(
-            pattern=r'-----BEGIN (?:ED25519 )?PRIVATE KEY-----',
+            pattern=r'-----BEGIN ED25519 PRIVATE KEY-----' + _PRIVATE_KEY_BODY,
             severity="CRITICAL", description="Ed25519 Private Key",
         )
         p["ecdsa_private_key"] = dict(
-            pattern=r'-----BEGIN EC PRIVATE KEY-----',
+            pattern=r'-----BEGIN EC PRIVATE KEY-----' + _PRIVATE_KEY_BODY,
             severity="CRITICAL", description="ECDSA Private Key",
         )
         p["certificate"] = dict(
@@ -489,13 +503,7 @@ class Scanner:
             return False
 
     def _validate_cloudflare_token(self, token: str) -> bool:
-        # The cf_-prefixed form is always a real token; keep it. For the bare
-        # 40-char form, reject an all-hex string (git SHA / SHA-1 digest), which
-        # is the dominant false positive. A genuine Cloudflare API token mixes
-        # letters and digits and is not confined to hex.
-        if token.startswith("cf_"):
-            return True
-        return re.fullmatch(r'[0-9a-fA-F]{40}', token) is None
+        return _SHA1_RE.fullmatch(token) is None
 
     # ── Entropy helpers ───────────────────────────────────────────────────────
 
@@ -644,14 +652,21 @@ class Scanner:
                 # db_connection_string, PEM headers, ...).
                 grp = 1 if m.lastindex else 0
                 raw = m.group(grp)
+                start, end = m.span(grp)
+
+                # Nearby AWS words cannot distinguish a SHA from a hex secret.
+                if name == "aws_secret_key" and _SHA1_RE.fullmatch(raw):
+                    line_start = text.rfind('\n', 0, start) + 1
+                    if not _AWS_SECRET_LABEL_RE.search(text, line_start, start):
+                        continue
 
                 # Gate 1 — custom validator
                 validator: Optional[Callable] = info.get("validator")
                 if validator and not validator(raw):
                     continue
 
-                # Gate 2 — entropy (secrets only)
-                if name in self._secret_types:
+                # Gate 2 — entropy
+                if name in self._entropy_types:
                     if self._is_common_base64(raw):
                         continue
                     if len(raw) >= _MIN_ENTROPY_LEN:
@@ -663,7 +678,6 @@ class Scanner:
                             continue
 
                 # Context
-                start, end = m.span(grp)
                 ctx_raw = text[max(0, start - 100):end + 100]
                 ww = self._word_window(text, start, end)
                 ctx_score, ctx_reasons = self._score_context(name, ww)
@@ -703,6 +717,9 @@ class Scanner:
                 spans.append((start, end))
         span_ends = [end for _, end in spans]
         for start, end, finding in matches:
+            # Private key patterns match headers, not the payload around them.
+            if finding.type in self._private_key_types:
+                continue
             left, right = max(0, start - 100), min(len(text), end + 100)
             parts = []
             for i in range(bisect_right(span_ends, left), len(spans)):

@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 import dlp_patterns
@@ -117,6 +118,78 @@ def test_rsa_private_key(scanner):
 def test_ssh_private_key(scanner):
     r = scanner.scan("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAA=\n-----END OPENSSH PRIVATE KEY-----")
     assert any(f.type == "ssh_private_key" for f in r.critical)
+
+@pytest.mark.parametrize("label, expected_type", [
+    ("PRIVATE KEY", "private_key"),
+    ("RSA PRIVATE KEY", "private_key"),
+    ("EC PRIVATE KEY", "ecdsa_private_key"),
+    ("OPENSSH PRIVATE KEY", "ssh_private_key"),
+    ("ED25519 PRIVATE KEY", "ed25519_private_key"),
+    ("PGP PRIVATE KEY BLOCK", "pgp_private_key"),
+])
+def test_cli_secrets_only_private_key(tmp_path, label, expected_type):
+    key_file = tmp_path / "key.pem"
+    payload = "c3ludGhldGljIHRlc3QgZml4dHVyZQ=="
+    key_file.write_text(f"-----BEGIN {label}-----\n{payload}\n-----END {label}-----\n")
+
+    result = _run_cli("--secrets-only", str(key_file))
+    assert result.returncode == 1
+    assert result.stderr == ""
+    assert expected_type in {line.split()[0] for line in result.stdout.splitlines() if line.strip()}
+
+    for options in ((), ("--secrets-only",)):
+        result = _run_cli(*options, "--json", str(key_file))
+        assert result.returncode == 0
+        assert result.stderr == ""
+        findings = json.loads(result.stdout)["CRITICAL"]
+        key_findings = [f for f in findings if f["type"] != "sensitive_keyword"]
+        assert len(key_findings) == 1
+        types = {f["type"] for f in findings}
+        assert expected_type in types
+        assert ("ed25519_private_key" in types) == (label == "ED25519 PRIVATE KEY")
+        assert all(payload not in f["context"] for f in findings)
+        if options:
+            assert payload not in result.stdout
+
+@pytest.mark.parametrize("text", [
+    "",
+    "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n",
+    "-----BEGIN PRIVATE KEY-----",
+    "-----BEGIN RSA PRIVATE KEY-----\n-----END RSA PRIVATE KEY-----\n",
+    r'{"private_key": "-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n"}',
+])
+def test_cli_secrets_only_ignores_non_private_key_pem(tmp_path, text):
+    key_file = tmp_path / "key.pem"
+    key_file.write_text(text)
+
+    result = _run_cli("--secrets-only", str(key_file))
+    assert result.returncode == 0
+    assert result.stdout.strip() == "No findings."
+    assert result.stderr == ""
+
+def test_cli_secrets_only_ignores_private_key_regex_source():
+    engine = Path(__file__).resolve().parents[1] / "src/dlp_patterns/_engine.py"
+    result = _run_cli("--secrets-only", str(engine))
+    assert result.returncode == 0
+    assert "private_key" not in result.stdout
+    assert result.stderr == ""
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_cli_secrets_only_detects_json_private_key(tmp_path, newline):
+    payload = "c3ludGhldGljIHRlc3QgZml4dHVyZQ=="
+    key = newline.join(("-----BEGIN PRIVATE KEY-----", payload, "-----END PRIVATE KEY-----", ""))
+    credentials = tmp_path / "credentials.json"
+    credentials.write_text(json.dumps({"type": "service_account", "private_key": key}))
+
+    result = _run_cli("--secrets-only", str(credentials))
+    assert result.returncode == 1
+    assert result.stderr == ""
+
+    result = _run_cli("--secrets-only", "--json", str(credentials))
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert [f["type"] for f in json.loads(result.stdout)["CRITICAL"]] == ["private_key"]
+    assert payload not in result.stdout
 
 
 # ── DB connection strings ─────────────────────────────────────────────────────
@@ -658,11 +731,37 @@ def test_aws_secret_key_requires_aws_context(scanner):
     assert "aws_secret_key" not in _secret_types(
         scanner, "source_ref: 1a2b3c4d5e6f7890abcdef1234567890abcdef12")
 
+def test_aws_secret_key_ignores_pre_commit_git_sha(tmp_path):
+    config = tmp_path / ".pre-commit-config.yaml"
+    config.write_text(
+        "repos:\n"
+        "  - repo: https://github.com/awslabs/git-secrets\n"
+        "    rev: 1a2b3c4d5e6f7890abcdef1234567890abcdef12\n"
+    )
+
+    result = _run_cli("--secrets-only", str(config))
+    assert result.returncode == 0
+    assert result.stdout.strip() == "No findings."
+    assert result.stderr == ""
+
 def test_aws_secret_key_still_flags_labelled_pair(scanner):
     t = ("aws_access_key_id = AKIAIOSFODNN7EXAMPLE\n"
          "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
     types = _secret_types(scanner, t)
     assert "aws_access_key" in types and "aws_secret_key" in types
+
+def test_aws_secret_key_still_flags_alphanumeric_value(scanner):
+    assert "aws_secret_key" in _secret_types(
+        scanner, "aws_secret_access_key = G7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE9fG1hJ")
+
+@pytest.mark.parametrize("assignment", [
+    'aws_secret_access_key = "{}"',
+    '{{"Credentials": {{"SecretAccessKey": "{}"}}}}',
+    '{{"awsSecretAccessKey": "{}"}}',
+])
+def test_aws_secret_key_still_flags_explicitly_labelled_hex_value(scanner, assignment):
+    value = "1a2b3c4d5e6f7890abcdef1234567890abcdef12"
+    assert "aws_secret_key" in _secret_types(scanner, assignment.format(value))
 
 def test_cloudflare_rejects_hex_git_sha(scanner):
     # 40-char all-hex is a git SHA / SHA-1 digest, not a CF token, even when
