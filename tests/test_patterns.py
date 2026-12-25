@@ -139,7 +139,7 @@ def test_cli_secrets_only_private_key(tmp_path, label, expected_type):
 
     for options in ((), ("--secrets-only",)):
         result = _run_cli(*options, "--json", str(key_file))
-        assert result.returncode == 0
+        assert result.returncode == 1
         assert result.stderr == ""
         findings = json.loads(result.stdout)["CRITICAL"]
         key_findings = [f for f in findings if f["type"] != "sensitive_keyword"]
@@ -186,7 +186,7 @@ def test_cli_secrets_only_detects_json_private_key(tmp_path, newline):
     assert result.stderr == ""
 
     result = _run_cli("--secrets-only", "--json", str(credentials))
-    assert result.returncode == 0
+    assert result.returncode == 1
     assert result.stderr == ""
     assert [f["type"] for f in json.loads(result.stdout)["CRITICAL"]] == ["private_key"]
     assert payload not in result.stdout
@@ -348,7 +348,7 @@ def test_low_entropy_secret_rejected():
     assert not any(f.type == "aws_secret_key" for f in r.all)
 
 def test_version_exported():
-    assert dlp_patterns.__version__ == "0.4.0"
+    assert dlp_patterns.__version__ == "0.4.2"
 
 
 # ── CLI: directory scanning ─────────────────────────────────────────────────

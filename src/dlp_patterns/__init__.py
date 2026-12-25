@@ -26,7 +26,7 @@ from dlp_patterns._history import (
     NotAGitRepoError, GitNotFoundError,
 )
 
-__version__ = "0.4.0"
+__version__ = "0.4.2"
 __all__ = [
     "scan", "redact", "fuzz", "verify",
     "Scanner", "ScanResult", "Finding",
