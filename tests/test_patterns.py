@@ -822,3 +822,52 @@ def test_cloudflare_still_flags_real_token(scanner):
     # A genuine mixed-case 40-char token with context must still flag.
     assert "cloudflare_api_token" in _secret_types(
         scanner, "cloudflare x-auth-key: aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7d")
+
+
+# ── Anthropic / Baseten ───────────────────────────────────────────────────────
+
+# Synthetic values, assembled at runtime so push protection does not flag them.
+_BODY = "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7d"
+_LONG_BODY = _BODY + "_-" + _BODY[::-1] + "8fKq2ZxAA"
+_BASETEN = "Qx7mK2pL" + "." + _BODY[:32]
+
+
+@pytest.mark.parametrize("finding_type,text", [
+    ("anthropic_api_key", "ANTHROPIC_API_KEY=sk-ant-" + "api03-" + _LONG_BODY),
+    ("anthropic_api_key", '{"key": "sk-ant-' + "admin01-" + _LONG_BODY + '"}'),
+    ("anthropic_api_key", "sk-ant-" + "api03-" + _LONG_BODY + "-"),
+    ("anthropic_oauth_token", "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-" + "oat01-" + _LONG_BODY),
+    ("anthropic_oauth_token", '"refreshToken": "sk-ant-' + "ort01-" + _LONG_BODY + '"'),
+    ("anthropic_oauth_client_secret", "ANTHROPIC_CLIENT_SECRET=" + _BODY),
+    ("anthropic_oauth_client_secret",
+     'url = "https://platform.claude.com"\n{"client_secret": "' + _BODY + '"}'),
+    ("baseten_api_key", "Authorization: Bearer b10_" + _BASETEN),
+    ("baseten_legacy_api_key", "BASETEN_API_KEY=" + _BASETEN),
+])
+def test_anthropic_and_baseten_detected(scanner, finding_type, text):
+    r = scanner.scan(text, secrets_only=True)
+    assert finding_type in {f.type for f in r.critical}
+    assert _BODY[:32] not in scanner.redact(text)
+
+
+@pytest.mark.parametrize("text", [
+    "sk-ant-api03-...",
+    "ANTHROPIC_API_KEY=sk-ant-" + "api03-" + "x" * 95,
+    "sk-ant-" + "api03-" + _BODY,  # truncated
+    "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-" + "oat01-" + "x" * 95,
+    "task-ant-" + "oat01-" + _LONG_BODY,
+    "client_secret=" + _BODY,  # no Anthropic context
+    'anthropic client_secret = os.environ["ANTHROPIC_CLIENT_SECRET"]',
+    "anthropic clientSecret: process.env.ANTHROPIC_CLIENT_SECRET",
+    "ANTHROPIC_CLIENT_SECRET=your-anthropic-client-secret",
+    "ANTHROPIC_CLIENT_SECRET=" + "a1" * 20,
+    "model: claude\nclient_secret=" + "x" * 10000,
+    "b10_" + "xxxxxxxx." + "x" * 32,
+    "b10_" + _BASETEN[:-1],
+    "checksum: " + _BASETEN,  # legacy shape without Baseten context
+    "baseten model weights: model_v1.safetensors",
+    "baseten " + _BASETEN + "Z",
+])
+def test_anthropic_and_baseten_false_positives(scanner, text):
+    types = {f.type for f in scanner.scan(text, secrets_only=True).all}
+    assert not {t for t in types if t.startswith(("anthropic_", "baseten_"))}

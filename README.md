@@ -33,7 +33,7 @@ No external dependencies. Python 3.9+.
 | **PII** | Email, US phone, passport, driver's license, date of birth |
 | **Healthcare** | Medical record numbers, ICD-10 codes, NPI, DEA numbers, NDC codes |
 | **Secrets** | AWS keys, GitHub PATs, Slack tokens, Google API keys, Bearer tokens, JWTs |
-| **Cloud / SaaS** | Stripe, SendGrid, Mailgun, Twilio, HuggingFace, NPM, Cloudflare, Azure |
+| **Cloud / SaaS** | Stripe, SendGrid, Mailgun, Twilio, HuggingFace, NPM, Cloudflare, Azure, Anthropic (API keys, OAuth tokens and client secrets), Baseten |
 | **Infrastructure** | DB connection strings, hardcoded passwords, Docker registry auth |
 | **Crypto** | RSA/EC/SSH/PGP private keys, X.509 certs |
 | **Webhooks** | Slack webhooks, Discord webhooks, Telegram bot tokens |
