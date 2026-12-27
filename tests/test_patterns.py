@@ -867,6 +867,7 @@ def test_anthropic_and_baseten_detected(scanner, finding_type, text):
     "b10_" + _BASETEN[:-1],
     "checksum: " + _BASETEN,  # legacy shape without Baseten context
     "baseten model weights: model_v1.safetensors",
+    "baseten bundle: " + _BASETEN + ".js",
     "baseten " + _BASETEN + "Z",
 ])
 def test_anthropic_and_baseten_false_positives(scanner, text):

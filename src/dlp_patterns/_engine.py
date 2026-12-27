@@ -435,7 +435,7 @@ class Scanner:
         )
         p["baseten_legacy_api_key"] = dict(
             # Keys issued before the b10_ prefix are still in circulation.
-            pattern=r'\b([a-zA-Z0-9]{8}\.[a-zA-Z0-9]{32})\b',
+            pattern=r'\b([a-zA-Z0-9]{8}\.[a-zA-Z0-9]{32})\b(?!\.[a-zA-Z0-9])',
             severity="CRITICAL", description="Baseten API Key (legacy format)",
             context_keywords=["baseten"],
             requires_context_keywords=True,
