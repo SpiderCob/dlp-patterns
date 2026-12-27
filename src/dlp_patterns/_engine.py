@@ -538,6 +538,8 @@ class Scanner:
 
     def _validate_client_secret(self, value: str) -> bool:
         # Rejects variable references such as process.env.CLIENT_SECRET.
+        if re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+', value):
+            return False
         return any(c.isdigit() for c in value) and any(c.isalpha() for c in value)
 
     # ── Entropy helpers ───────────────────────────────────────────────────────

@@ -859,6 +859,7 @@ def test_anthropic_and_baseten_detected(scanner, finding_type, text):
     "client_secret=" + _BODY,  # no Anthropic context
     'anthropic client_secret = os.environ["ANTHROPIC_CLIENT_SECRET"]',
     "anthropic clientSecret: process.env.ANTHROPIC_CLIENT_SECRET",
+    "anthropic clientSecret: process.env.ANTHROPIC_CLIENT_SECRET_V2",
     "ANTHROPIC_CLIENT_SECRET=your-anthropic-client-secret",
     "ANTHROPIC_CLIENT_SECRET=" + "a1" * 20,
     "model: claude\nclient_secret=" + "x" * 10000,
