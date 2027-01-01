@@ -140,6 +140,8 @@ class Scanner:
             "stripe_secret_key", "stripe_publishable_key", "stripe_restricted_key",
             "sendgrid_api_key", "twilio_auth_token", "twilio_account_sid",
             "huggingface_token", "npm_access_token", "cloudflare_api_token",
+            "anthropic_api_key", "anthropic_oauth_token", "anthropic_oauth_client_secret",
+            "baseten_api_key", "baseten_legacy_api_key",
         }
         self._private_key_types = {
             "private_key", "ssh_private_key", "pgp_private_key",
@@ -409,6 +411,35 @@ class Scanner:
             # match outright (the cf_-prefixed alternative is unaffected).
             validator=self._validate_cloudflare_token,
         )
+        p["anthropic_api_key"] = dict(
+            pattern=r'\b(sk-ant-(?:api|admin)\d{2}-[a-zA-Z0-9_-]{80,})(?![a-zA-Z0-9_-])',
+            severity="CRITICAL", description="Anthropic API Key",
+        )
+        p["anthropic_oauth_token"] = dict(
+            # oat = access token, ort = refresh token
+            pattern=r'\b(sk-ant-o[ar]t\d{2}-[a-zA-Z0-9_-]{80,})(?![a-zA-Z0-9_-])',
+            severity="CRITICAL", description="Anthropic OAuth Token",
+        )
+        p["anthropic_oauth_client_secret"] = dict(
+            # Anthropic publishes no format for client secrets, so match on the
+            # `client_secret` label near an Anthropic/Claude mention.
+            pattern=r'client[_-]?secret["\']?[ \t]*[:=][ \t]*["\']?([a-zA-Z0-9._~+/=-]{20,})',
+            severity="CRITICAL", description="Anthropic OAuth Client Secret",
+            context_keywords=["anthropic", "claude"],
+            requires_context_keywords=True,
+            validator=self._validate_client_secret,
+        )
+        p["baseten_api_key"] = dict(
+            pattern=r'\b(b10_[a-zA-Z0-9]{8}\.[a-zA-Z0-9]{32})\b',
+            severity="CRITICAL", description="Baseten API Key",
+        )
+        p["baseten_legacy_api_key"] = dict(
+            # Keys issued before the b10_ prefix are still in circulation.
+            pattern=r'\b([a-zA-Z0-9]{8}\.[a-zA-Z0-9]{32})\b(?!\.[a-zA-Z0-9])',
+            severity="CRITICAL", description="Baseten API Key (legacy format)",
+            context_keywords=["baseten"],
+            requires_context_keywords=True,
+        )
         p["azure_sas_token"] = dict(
             pattern=r'\b(?:SharedAccessSignature|sig=[a-zA-Z0-9%+/]{20,}[&;])',
             severity="CRITICAL", description="Azure SAS Token",
@@ -504,6 +535,12 @@ class Scanner:
 
     def _validate_cloudflare_token(self, token: str) -> bool:
         return _SHA1_RE.fullmatch(token) is None
+
+    def _validate_client_secret(self, value: str) -> bool:
+        # Rejects variable references such as process.env.CLIENT_SECRET.
+        if re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+', value):
+            return False
+        return any(c.isdigit() for c in value) and any(c.isalpha() for c in value)
 
     # ── Entropy helpers ───────────────────────────────────────────────────────
 

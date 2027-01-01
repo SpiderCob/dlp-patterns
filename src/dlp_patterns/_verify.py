@@ -263,6 +263,8 @@ _ANNOTATE_TYPES = frozenset(_VERIFIERS) | {
     "db_connection_string", "docker_registry_auth", "azure_connection_string",
     "generic_api_key", "bearer_token", "jwt_token", "password_in_code",
     "stripe_publishable_key",
+    "anthropic_api_key", "anthropic_oauth_token", "anthropic_oauth_client_secret",
+    "baseten_api_key", "baseten_legacy_api_key",
 }
 
 
